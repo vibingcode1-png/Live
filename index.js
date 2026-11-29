@@ -27,7 +27,7 @@ function loadProxies(filePath) {
     );
 }
 
-const fallbackList = loadProxies(path.join(__dirname, 'List.txt'));
+const fallbackList = loadProxies(path.join(__dirname, 'list.txt'));
 const agentCache = new Map();
 const inFlightProxies = new Set();
 
