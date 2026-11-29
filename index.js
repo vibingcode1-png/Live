@@ -210,6 +210,13 @@ function pickNextWorkingProxy() {
   return proxy;
 }
 
+function formatErrorReason(err) {
+  if (err?.name === 'AbortError') return 'TIMEOUT';
+  const code = err?.cause?.code || err?.code;
+  if (code) return String(code).slice(0, 24);
+  return String(err?.cause?.message || err?.message || 'LOST CONN').slice(0, 28);
+}
+
 async function sendSingleGet(proxyUrl, useCachedAgent = false) {
   runner.totalReq += 1;
   const tempDispatcher = useCachedAgent ? undefined : createDispatcher(proxyUrl);
@@ -237,11 +244,7 @@ async function sendSingleGet(proxyUrl, useCachedAgent = false) {
     }
     return { ok: false, reason: `HTTP ${res.status}` };
   } catch (err) {
-    const reason =
-      err?.name === 'AbortError'
-        ? 'TIMEOUT'
-        : (err?.message || 'LOST CONN').slice(0, 28);
-    return { ok: false, reason };
+    return { ok: false, reason: formatErrorReason(err) };
   } finally {
     clearTimeout(timer);
     if (tempDispatcher) {
