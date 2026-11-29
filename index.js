@@ -1,8 +1,8 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { fetch, ProxyAgent } = require('undici');
-const { socksDispatcher } = require('fetch-socks');
+const { fetch, ProxyAgent, Agent } = require('undici');
+const { SocksClient } = require('socks');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -60,28 +60,49 @@ function getProxyModeLabel(proxyUrl) {
   return match ? match[1].toUpperCase() : 'HTTP';
 }
 
-function parseSocksUrl(proxyUrl) {
+function parseSocksProxy(proxyUrl) {
   const parsed = new URL(proxyUrl);
   const type = parsed.protocol.startsWith('socks4') ? 4 : 5;
-  const port = Number(parsed.port || 1080);
-  const payload = {
+  const proxy = {
+    ipaddress: parsed.hostname,
+    port: Number(parsed.port || 1080),
     type,
-    host: parsed.hostname,
-    port,
   };
-  if (parsed.username) payload.userId = decodeURIComponent(parsed.username);
-  if (parsed.password) payload.password = decodeURIComponent(parsed.password);
-  return payload;
+  if (parsed.username) proxy.userId = decodeURIComponent(parsed.username);
+  if (parsed.password) proxy.password = decodeURIComponent(parsed.password);
+  return proxy;
 }
 
-function createDispatcher(proxyUrl) {
+function createSocksUndiciAgent(proxyUrl, timeoutMs) {
+  const proxy = parseSocksProxy(proxyUrl);
+  return new Agent({
+    keepAliveTimeout: 45_000,
+    keepAliveMaxTimeout: 90_000,
+    pipelining: 1,
+    connect: async ({ hostname, port, protocol }, callback) => {
+      const destPort = Number(port || (protocol === 'https:' ? 443 : 80));
+      try {
+        const info = await SocksClient.createConnection({
+          proxy,
+          command: 'connect',
+          destination: {
+            host: hostname,
+            port: destPort,
+          },
+          timeout: Math.max(1500, timeoutMs),
+        });
+        callback(null, info.socket);
+      } catch (err) {
+        callback(err);
+      }
+    },
+  });
+}
+
+function createDispatcher(proxyUrl, timeoutMs = 4500) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
-  const isSocks = /^socks[45]:\/\//i.test(proxyUrl);
-  if (isSocks) {
-    return socksDispatcher(parseSocksUrl(proxyUrl), {
-      keepAliveTimeout: 45_000,
-      keepAliveMaxTimeout: 90_000,
-    });
+  if (/^socks[45]:\/\//i.test(proxyUrl)) {
+    return createSocksUndiciAgent(proxyUrl, timeoutMs);
   }
   const isHttpsProxy = /^https:\/\//i.test(proxyUrl);
   return new ProxyAgent({
@@ -104,14 +125,14 @@ function closeDispatcher(dispatcher) {
   }
 }
 
-function getPinnedAgent(proxyUrl) {
+function getPinnedAgent(proxyUrl, timeoutMs = 4500) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
   if (!agentCache.has(proxyUrl)) {
     if (agentCache.size >= MAX_CACHED_AGENTS) {
       const oldestKey = agentCache.keys().next().value;
       dropProxyAgent(oldestKey);
     }
-    agentCache.set(proxyUrl, createDispatcher(proxyUrl));
+    agentCache.set(proxyUrl, createDispatcher(proxyUrl, timeoutMs));
   }
   return agentCache.get(proxyUrl);
 }
@@ -273,8 +294,12 @@ function formatErrorReason(err) {
 
 async function sendSingleGet(proxyUrl, useCachedAgent = false) {
   runner.totalReq += 1;
-  const tempDispatcher = useCachedAgent ? undefined : createDispatcher(proxyUrl);
-  const dispatcher = useCachedAgent ? getPinnedAgent(proxyUrl) : tempDispatcher;
+  const tempDispatcher = useCachedAgent
+    ? undefined
+    : createDispatcher(proxyUrl, runner.timeoutMs);
+  const dispatcher = useCachedAgent
+    ? getPinnedAgent(proxyUrl, runner.timeoutMs)
+    : tempDispatcher;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), runner.timeoutMs);
 
@@ -388,7 +413,7 @@ async function runScannerTask() {
 
     if (result.ok) {
       runner.workingList.set(finalProxy, Date.now() + KEEP_ALIVE_MS);
-      getPinnedAgent(finalProxy);
+      getPinnedAgent(finalProxy, runner.timeoutMs);
       addLog(
         `${result.status} OK [${finalMode}] // ${cleanFinal} -> ADDED TO ACTIVE`,
         false
