@@ -296,7 +296,7 @@ async function runWorkerTask() {
 
       if (initial.ok) {
         runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> NAKAKAPIT`, false);
+        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> SUCCESS`, false);
         return;
       }
 
@@ -312,7 +312,7 @@ async function runWorkerTask() {
         if (retryRes.ok) {
           runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
           addLog(
-            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> NAKAKAPIT`,
+            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> SUCCESS`,
             false
           );
           recovered = true;
