@@ -20,10 +20,10 @@ const SELF_PING_MS = 8 * 60 * 1000;
 const MAX_RETRIES_ON_LOST = Number(process.env.MAX_RETRIES_ON_LOST || 2);
 const RETRY_GAP_MS = Number(process.env.RETRY_GAP_MS || 200);
 const ACTIVE_CONCURRENT = Number(process.env.ACTIVE_CONCURRENT || 20);
-const SCAN_CONCURRENT = Number(process.env.SCAN_CONCURRENT || 8);
+const SCAN_CONCURRENT = Number(process.env.SCAN_CONCURRENT || 20);
 const SCAN_INTERVAL_MS = Number(process.env.SCAN_INTERVAL_MS || 250);
 const MAX_CACHED_AGENTS = 100;
-const MAX_ACTIVE_PROXIES = Number(process.env.MAX_ACTIVE_PROXIES || 100);
+const MAX_ACTIVE_PROXIES = Number(process.env.MAX_ACTIVE_PROXIES || Infinity);
 
 const UA_FAMILIES = [
   (v) =>
