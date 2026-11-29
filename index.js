@@ -16,14 +16,14 @@ process.on('unhandledRejection', (err) => {
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const KEEP_ALIVE_MS = 35_000;
 const SELF_PING_MS = 8 * 60 * 1000;
-const MAX_RETRIES_ON_LOST = 2;
-const RETRY_GAP_MS = 200;
-const ACTIVE_CONCURRENT = Number(process.env.ACTIVE_CONCURRENT || 4);
+const MAX_RETRIES_ON_LOST = Number(process.env.MAX_RETRIES_ON_LOST || 2);
+const RETRY_GAP_MS = Number(process.env.RETRY_GAP_MS || 200);
+const ACTIVE_CONCURRENT = Number(process.env.ACTIVE_CONCURRENT || 20);
 const SCAN_CONCURRENT = Number(process.env.SCAN_CONCURRENT || 8);
 const SCAN_INTERVAL_MS = Number(process.env.SCAN_INTERVAL_MS || 250);
 const MAX_CACHED_AGENTS = 100;
+const MAX_ACTIVE_PROXIES = Number(process.env.MAX_ACTIVE_PROXIES || 100);
 
 const UA_FAMILIES = [
   (v) =>
@@ -291,7 +291,7 @@ let runner = {
   scanWorkers: 0,
   targetUrl: process.env.TARGET_URL || '',
   publicUrl: process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '',
-  intervalMs: Number(process.env.INTERVAL_MS || 450),
+  intervalMs: Number(process.env.INTERVAL_MS || 250),
   timeoutMs: Number(process.env.TIMEOUT_MS || 4500),
   fallbackIndex: 0,
   workingIndex: 0,
@@ -300,7 +300,7 @@ let runner = {
   keepAliveId: null,
   totalReq: 0,
   keepAlivePings: 0,
-  workingList: new Map(),
+  workingList: new Map(), // proxy -> { lastRefreshAt, hits } (no expiration)
   logs: [],
   errorLogs: [],
 };
@@ -328,25 +328,33 @@ function addLog(text, isErr = false) {
   console.log(`[${time}] ${text}`);
 }
 
-function pruneExpiredWorking() {
-  const now = Date.now();
-  for (const [proxy, exp] of runner.workingList.entries()) {
-    if (exp <= now) {
-      runner.workingList.delete(proxy);
-      dropProxyAgent(proxy);
-    }
+function addWorkingProxy(proxyUrl) {
+  if (runner.workingList.has(proxyUrl)) {
+    const existing = runner.workingList.get(proxyUrl);
+    existing.lastRefreshAt = Date.now();
+    return;
   }
+  if (runner.workingList.size >= MAX_ACTIVE_PROXIES) {
+    const oldestKey = runner.workingList.keys().next().value;
+    runner.workingList.delete(oldestKey);
+    dropProxyAgent(oldestKey);
+  }
+  runner.workingList.set(proxyUrl, {
+    lastRefreshAt: Date.now(),
+    hits: 1,
+  });
 }
 
 function getPinnedList() {
-  pruneExpiredWorking();
   const now = Date.now();
   const list = [];
-  for (const [proxy, exp] of runner.workingList.entries()) {
+  for (const [proxy, meta] of runner.workingList.entries()) {
     list.push({
       proxy,
       mode: getProxyModeLabel(proxy),
-      secLeft: Math.max(1, Math.ceil((exp - now) / 1000)),
+      persistent: true,
+      hits: meta?.hits || 1,
+      secSinceRefresh: Math.max(0, Math.floor((now - (meta?.lastRefreshAt || now)) / 1000)),
     });
   }
   return list;
@@ -368,7 +376,6 @@ function pickNextFallbackProxy() {
 }
 
 function pickNextWorkingProxy() {
-  pruneExpiredWorking();
   const keys = Array.from(runner.workingList.keys()).filter(
     (p) => !inFlightProxies.has(p)
   );
@@ -444,8 +451,12 @@ async function runActiveKeepAliveTask() {
     const initial = await sendSingleGet(activeProxy, true);
 
     if (initial.ok) {
-      runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-      addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> Success`, false);
+      const meta = runner.workingList.get(activeProxy);
+      if (meta) {
+        meta.lastRefreshAt = Date.now();
+        meta.hits += 1;
+      }
+      addLog(`${initial.status} REFRESH [${mode}] // ${cleanActive}`, false);
       return;
     }
 
@@ -458,9 +469,13 @@ async function runActiveKeepAliveTask() {
       await sleep(RETRY_GAP_MS);
       const retryRes = await sendSingleGet(activeProxy, true);
       if (retryRes.ok) {
-        runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
+        const meta = runner.workingList.get(activeProxy);
+        if (meta) {
+          meta.lastRefreshAt = Date.now();
+          meta.hits += 1;
+        }
         addLog(
-          `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> Success`,
+          `${retryRes.status} RECOVERED [${mode}] // ${cleanActive}`,
           false
         );
         return;
@@ -479,6 +494,14 @@ async function runActiveKeepAliveTask() {
 async function runScannerTask() {
   if (!runner.running || !runner.targetUrl) return;
   if (runner.scanWorkers >= SCAN_CONCURRENT) return;
+
+  // Kapag marami nang active na nire-refresh, bahagyang magpapahinahon ang scanner
+  // para nakatutok sa active multitask habang tuloy pa rin ang pag-scan.
+  const activeCount = runner.workingList.size;
+  if (activeCount >= MAX_ACTIVE_PROXIES) return;
+  if (activeCount >= 20 && runner.scanWorkers >= Math.max(2, Math.floor(SCAN_CONCURRENT / 2))) {
+    return;
+  }
 
   runner.scanWorkers += 1;
   const nextProxy = pickNextFallbackProxy();
@@ -505,7 +528,7 @@ async function runScannerTask() {
     const cleanFinal = finalProxy.replace(/^(https?|socks[45]):\/\//i, '');
 
     if (result.ok) {
-      runner.workingList.set(finalProxy, Date.now() + KEEP_ALIVE_MS);
+      addWorkingProxy(finalProxy);
       getPinnedAgent(finalProxy, runner.timeoutMs);
       addLog(
         `${result.status} OK [${finalMode}] // ${cleanFinal} -> ADDED TO ACTIVE`,
