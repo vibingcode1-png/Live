@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Proxy Hit Monitor // Live Inspector</title>
+  <title>Proxy GET Runner // Terminal</title>
   <style>
     * { box-sizing: border-box; }
 
@@ -32,7 +32,7 @@
 
     .box {
       width: 100%;
-      max-width: 560px;
+      max-width: 540px;
       height: 100%;
       background: rgba(8, 14, 12, 0.95);
       padding: 14px;
@@ -41,216 +41,272 @@
       box-shadow: 0 0 28px rgba(0, 255, 136, 0.12), inset 0 0 18px rgba(0, 255, 136, 0.04);
       display: flex;
       flex-direction: column;
-      gap: 9px;
-      overflow: hidden;
-    }
-
-    .top-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
       gap: 8px;
-      flex-shrink: 0;
+      overflow: hidden;
     }
 
     h1 {
       margin: 0;
-      font-size: 0.96rem;
+      font-size: 1rem;
       letter-spacing: 0.08em;
       text-transform: uppercase;
       color: #00ff88;
       text-shadow: 0 0 10px rgba(0, 255, 136, 0.45);
+      flex-shrink: 0;
     }
 
-    #resetBtn {
-      padding: 6px 12px;
+    input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(0, 255, 136, 0.28);
+      background: #030605;
+      color: #00ff88;
+      font-family: inherit;
+      font-size: 16px;
+      outline: none;
+      flex-shrink: 0;
+    }
+
+    input::placeholder {
+      color: rgba(134, 239, 172, 0.35);
+    }
+
+    input:focus {
+      border-color: #00ff88;
+      box-shadow: 0 0 10px rgba(0, 255, 136, 0.25);
+    }
+
+    .btns {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    button {
+      flex: 1;
+      padding: 8px 8px;
       border-radius: 6px;
       font-family: inherit;
       font-weight: 800;
-      font-size: 0.72rem;
+      font-size: 0.78rem;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       cursor: pointer;
+      transition: transform 0.08s ease;
+    }
+
+    button:active {
+      transform: scale(0.98);
+    }
+
+    #startBtn {
+      background: rgba(0, 255, 136, 0.14);
+      color: #00ff88;
+      border: 1px solid #00ff88;
+    }
+
+    #stopBtn {
       background: rgba(255, 42, 85, 0.14);
       color: #ff4d6d;
       border: 1px solid #ff4d6d;
     }
 
-    .stats {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
-      flex-shrink: 0;
+    #resetBtn {
+      background: rgba(56, 189, 248, 0.12);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.65);
     }
 
-    .stat-card {
+    .active-card {
       background: #030605;
       border: 1px solid rgba(0, 255, 136, 0.25);
       border-radius: 8px;
-      padding: 7px 9px;
-    }
-
-    .stat-label {
-      font-size: 0.64rem;
-      color: #6ee7b7;
-      letter-spacing: 0.07em;
-    }
-
-    .stat-num {
-      font-size: 1.15rem;
-      font-weight: 900;
-      color: #00ff88;
-      margin-top: 2px;
-    }
-
-    .panel {
-      background: #030605;
-      border: 1px solid rgba(0, 255, 136, 0.25);
-      border-radius: 8px;
-      padding: 9px 10px;
+      padding: 9px 12px;
+      flex: 1 1 auto;
+      min-height: 96px;
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
 
-    .active-panel {
-      height: 150px;
+    .active-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      padding-bottom: 5px;
+      border-bottom: 1px dashed rgba(0, 255, 136, 0.2);
       flex-shrink: 0;
-      border-color: rgba(0, 255, 136, 0.4);
     }
 
-    .all-panel {
-      flex: 1 1 auto;
-      min-height: 120px;
+    .active-title {
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: #00ff88;
     }
 
-    .panel-title {
+    .active-num {
+      font-size: 1.25rem;
+      font-weight: 900;
+      color: #00ff88;
+      line-height: 1;
+      text-shadow: 0 0 12px rgba(0, 255, 136, 0.55);
+    }
+
+    .pinned-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 1;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .pinned-item {
+      background: rgba(0, 255, 136, 0.05);
+      border: 1px solid rgba(0, 255, 136, 0.22);
+      padding: 6px 9px;
+      border-radius: 5px;
+      font-size: 0.78rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .pinned-proxy {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pinned-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      color: #00ff88;
+      white-space: nowrap;
+    }
+
+    .meta {
+      font-size: 0.72rem;
+      color: #6ee7b7;
+      opacity: 0.85;
+      display: flex;
+      justify-content: space-between;
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+
+    .logs-box {
+      background: #030605;
+      border: 1px solid rgba(0, 255, 136, 0.25);
+      border-radius: 8px;
+      padding: 8px 10px;
+      height: 126px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .logs-box.err-box {
+      border-color: rgba(255, 77, 109, 0.35);
+    }
+
+    .logs-title {
       font-size: 0.7rem;
       font-weight: 800;
-      letter-spacing: 0.09em;
-      color: #00ff88;
-      margin-bottom: 6px;
+      letter-spacing: 0.1em;
+      color: #38bdf8;
+      margin-bottom: 5px;
       flex-shrink: 0;
     }
 
-    .all-panel .panel-title {
-      color: #38bdf8;
+    .logs-box.err-box .logs-title {
+      color: #ff4d6d;
     }
 
-    .scroll-list {
+    .logs-scroll {
       flex: 1;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
+      font-size: 0.7rem;
+      color: #a7f3d0;
       padding-right: 2px;
     }
 
-    .active-row {
-      background: rgba(0, 255, 136, 0.06);
-      border: 1px solid rgba(0, 255, 136, 0.24);
-      border-radius: 5px;
-      padding: 5px 8px;
-      font-size: 0.72rem;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-
-    .active-badge {
-      color: #00ff88;
-      font-weight: 800;
-      font-size: 0.68rem;
-      white-space: nowrap;
-    }
-
-    .proxy-item {
+    .log-line {
       background: rgba(15, 23, 42, 0.75);
-      border-left: 2px solid #38bdf8;
-      border-radius: 5px;
-      padding: 6px 8px;
-      font-size: 0.72rem;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
+      padding: 4px 7px;
+      border-radius: 4px;
+      border-left: 2px solid #00ff88;
+      word-break: break-word;
       flex-shrink: 0;
     }
 
-    .proxy-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      font-weight: 700;
-    }
-
-    .proxy-ip {
-      color: #00ff88;
-    }
-
-    .proxy-count {
-      color: #38bdf8;
-      font-weight: 800;
-    }
-
-    .proxy-sub {
-      color: #a7f3d0;
-      word-break: break-word;
-      font-size: 0.67rem;
-    }
-
-    .proxy-ua {
-      color: #94a3b8;
-      word-break: break-word;
-      font-size: 0.64rem;
+    .log-err {
+      border-left-color: #ff4d6d;
+      color: #fda4af;
     }
   </style>
 </head>
 <body>
   <div class="box">
-    <div class="top-bar">
-      <h1>&gt;_ PROXY HIT MONITOR</h1>
+    <h1>&gt;_ PROXY GET RUNNER</h1>
+
+    <input id="targetUrl" type="text" inputmode="url" placeholder="https://target-node.local" />
+
+    <div class="btns">
+      <button id="startBtn" type="button">Start</button>
+      <button id="stopBtn" type="button">Stop</button>
       <button id="resetBtn" type="button">Reset</button>
     </div>
 
-    <div class="stats">
-      <div class="stat-card">
-        <div class="stat-label">ACTIVE KEEP-ALIVE</div>
-        <div class="stat-num" id="activeCount">0</div>
+    <div class="active-card">
+      <div class="active-top">
+        <span class="active-title">ACTIVE (PERSISTENT)</span>
+        <span class="active-num" id="activeCount">0</span>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">UNIQUE IPS</div>
-        <div class="stat-num" id="uniqueIps">0</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">TOTAL HITS</div>
-        <div class="stat-num" id="totalHits">0</div>
-      </div>
+      <div class="pinned-list" id="pinnedList"></div>
     </div>
 
-    <div class="panel active-panel">
-      <div class="panel-title">ACTIVE (KEEP-ALIVE PARIN)</div>
-      <div class="scroll-list" id="activeList"></div>
+    <div class="meta">
+      <span id="runState">STATUS: IDLE</span>
+      <span id="reqCount">PKTS: 0</span>
     </div>
 
-    <div class="panel all-panel">
-      <div class="panel-title">DETECTED IPS (NO DUPLICATES // HIT COUNT)</div>
-      <div class="scroll-list" id="proxiesList"></div>
+    <div class="logs-box">
+      <div class="logs-title">LOGS (MAX 5)</div>
+      <div class="logs-scroll" id="logsList"></div>
+    </div>
+
+    <div class="logs-box err-box">
+      <div class="logs-title">ERROR LOGS (MAX 5)</div>
+      <div class="logs-scroll" id="errorLogsList"></div>
     </div>
   </div>
 
   <script>
-    const activeCountEl = document.getElementById('activeCount');
-    const uniqueIpsEl = document.getElementById('uniqueIps');
-    const totalHitsEl = document.getElementById('totalHits');
-    const activeListEl = document.getElementById('activeList');
-    const proxiesListEl = document.getElementById('proxiesList');
+    const urlInput = document.getElementById('targetUrl');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
     const resetBtn = document.getElementById('resetBtn');
+    const activeCountEl = document.getElementById('activeCount');
+    const pinnedListEl = document.getElementById('pinnedList');
+    const runStateEl = document.getElementById('runState');
+    const reqCountEl = document.getElementById('reqCount');
+    const logsListEl = document.getElementById('logsList');
+    const errorLogsListEl = document.getElementById('errorLogsList');
+
+    let urlSynced = false;
 
     function escapeHtml(str) {
-      return String(str || '')
+      return String(str ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
@@ -258,62 +314,94 @@
     }
 
     function render(data) {
-      activeCountEl.textContent = data.activeCount ?? 0;
-      uniqueIpsEl.textContent = data.uniqueIps ?? 0;
-      totalHitsEl.textContent = data.totalHits ?? 0;
+      if (!urlSynced && data.targetUrl) {
+        urlInput.value = data.targetUrl;
+        urlSynced = true;
+      }
 
-      const activeKeepAlive = Array.isArray(data.activeKeepAlive)
-        ? data.activeKeepAlive
-        : [];
-      activeListEl.innerHTML = activeKeepAlive
+      const pinned = Array.isArray(data.pinned) ? data.pinned : [];
+      activeCountEl.textContent = pinned.length;
+
+      const pCount = data.proxyCount ?? 0;
+      runStateEl.textContent = data.running
+        ? `STATUS: ONLINE (${pCount}P)`
+        : `STATUS: IDLE (${pCount}P)`;
+      reqCountEl.textContent = `PKTS: ${data.totalReq ?? 0}`;
+
+      pinnedListEl.innerHTML = pinned
         .map((item) => {
-          return `
-            <div class="active-row">
-              <span>${escapeHtml(item.ip)} (${escapeHtml(item.count)}x)</span>
-              <span class="active-badge">ACTIVE (${escapeHtml(item.secLeft)}s)</span>
-            </div>
-          `;
+          const clean = String(item.proxy || '').replace(/^(https?|socks[45]):\/\//i, '');
+          const mode = item.mode ? `[${item.mode}] ` : '';
+          const hits = item.hits ?? 0;
+          const ago = item.secSinceRefresh ?? 0;
+          const badge = item.persistent
+            ? `PERSISTENT • ${hits}H • ${ago}s`
+            : `Success (${item.secLeft ?? 0}s)`;
+          return `<div class="pinned-item"><span class="pinned-proxy">${escapeHtml(mode + clean)}</span><span class="pinned-badge">${escapeHtml(badge)}</span></div>`;
         })
         .join('');
 
-      const proxies = Array.isArray(data.proxies) ? data.proxies : [];
-      proxiesListEl.innerHTML = proxies
-        .map((p) => {
-          return `
-            <div class="proxy-item">
-              <div class="proxy-head">
-                <span class="proxy-ip">[${escapeHtml(p.time)}] ${escapeHtml(p.ip)}</span>
-                <span class="proxy-count">${escapeHtml(p.count)}x REQ</span>
-              </div>
-              <div class="proxy-sub">${escapeHtml(p.method)} ${escapeHtml(p.path)} | XFF: ${escapeHtml(p.forwardedChain)}</div>
-              <div class="proxy-ua">UA: ${escapeHtml(p.userAgent)}</div>
-            </div>
-          `;
-        })
+      const logs = Array.isArray(data.logs) ? data.logs.slice(0, 5) : [];
+      logsListEl.innerHTML = logs
+        .map((entry) => `<div class="log-line">${escapeHtml(entry.line)}</div>`)
+        .join('');
+
+      const errLogs = Array.isArray(data.errorLogs) ? data.errorLogs.slice(0, 5) : [];
+      errorLogsListEl.innerHTML = errLogs
+        .map((entry) => `<div class="log-line log-err">${escapeHtml(entry.line)}</div>`)
         .join('');
     }
 
-    async function pollHits() {
+    async function pollStatus() {
       try {
-        const res = await fetch('/api/hits', {
-          cache: 'no-store',
-          headers: { 'x-monitor-poll': '1' },
-        });
+        const res = await fetch('/api/status', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         render(data);
       } catch {
-        // Ignore transient network errors
+        // Ignore transient network hiccups
       }
     }
 
-    resetBtn.addEventListener('click', async () => {
-      await fetch('/api/reset', { method: 'POST' });
-      pollHits();
+    startBtn.addEventListener('click', async () => {
+      const targetUrl = urlInput.value.trim();
+      if (!targetUrl) {
+        alert('Ilagay muna ang website URL.');
+        return;
+      }
+      const res = await fetch('/api/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to start.');
+        return;
+      }
+      urlSynced = true;
+      pollStatus();
     });
 
-    pollHits();
-    setInterval(pollHits, 1000);
+    stopBtn.addEventListener('click', async () => {
+      await fetch('/api/stop', { method: 'POST' });
+      pollStatus();
+    });
+
+    resetBtn.addEventListener('click', async () => {
+      await fetch('/api/reset', { method: 'POST' });
+      pollStatus();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        pollStatus();
+      }
+    });
+    window.addEventListener('pageshow', pollStatus);
+
+    pollStatus();
+    setInterval(pollStatus, 1000);
   </script>
 </body>
 </html>
