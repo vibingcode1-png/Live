@@ -1,17 +1,8 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const tls = require('tls');
-const { fetch, ProxyAgent, Agent } = require('undici');
-const { SocksClient } = require('socks');
-
-process.on('uncaughtException', (err) => {
-  console.error('UNCAUGHT EXCEPTION:', err);
-});
-
-process.on('unhandledRejection', (err) => {
-  console.error('UNHANDLED REJECTION:', err);
-});
+const { fetch, ProxyAgent } = require('undici');
+const { socksDispatcher } = require('fetch-socks');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -69,63 +60,28 @@ function getProxyModeLabel(proxyUrl) {
   return match ? match[1].toUpperCase() : 'HTTP';
 }
 
-function parseSocksProxy(proxyUrl) {
+function parseSocksUrl(proxyUrl) {
   const parsed = new URL(proxyUrl);
   const type = parsed.protocol.startsWith('socks4') ? 4 : 5;
-  const proxy = {
-    ipaddress: parsed.hostname,
-    port: Number(parsed.port || 1080),
+  const port = Number(parsed.port || 1080);
+  const payload = {
     type,
+    host: parsed.hostname,
+    port,
   };
-  if (parsed.username) proxy.userId = decodeURIComponent(parsed.username);
-  if (parsed.password) proxy.password = decodeURIComponent(parsed.password);
-  return proxy;
+  if (parsed.username) payload.userId = decodeURIComponent(parsed.username);
+  if (parsed.password) payload.password = decodeURIComponent(parsed.password);
+  return payload;
 }
 
-function createSocksUndiciAgent(proxyUrl, timeoutMs) {
-  const proxy = parseSocksProxy(proxyUrl);
-  return new Agent({
-    keepAliveTimeout: 45_000,
-    keepAliveMaxTimeout: 90_000,
-    pipelining: 1,
-    connect({ hostname, port, protocol }, callback) {
-      const destPort = Number(port || (protocol === 'https:' ? 443 : 80));
-      SocksClient.createConnection({
-        proxy,
-        command: 'connect',
-        destination: {
-          host: hostname,
-          port: destPort,
-        },
-        timeout: Math.max(1500, timeoutMs),
-      })
-        .then((info) => {
-          if (protocol === 'https:') {
-            const tlsSocket = tls.connect({
-              socket: info.socket,
-              servername: hostname,
-              rejectUnauthorized: false,
-            });
-            tlsSocket.once('secureConnect', () => callback(null, tlsSocket));
-            tlsSocket.once('error', (err) => {
-              info.socket.destroy();
-              callback(err);
-            });
-            return;
-          }
-          callback(null, info.socket);
-        })
-        .catch((err) => {
-          callback(err || new Error('SOCKS_CONNECT_FAILED'));
-        });
-    },
-  });
-}
-
-function createDispatcher(proxyUrl, timeoutMs = 4500) {
+function createDispatcher(proxyUrl) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
-  if (/^socks[45]:\/\//i.test(proxyUrl)) {
-    return createSocksUndiciAgent(proxyUrl, timeoutMs);
+  const isSocks = /^socks[45]:\/\//i.test(proxyUrl);
+  if (isSocks) {
+    return socksDispatcher(parseSocksUrl(proxyUrl), {
+      keepAliveTimeout: 45_000,
+      keepAliveMaxTimeout: 90_000,
+    });
   }
   const isHttpsProxy = /^https:\/\//i.test(proxyUrl);
   return new ProxyAgent({
@@ -148,14 +104,14 @@ function closeDispatcher(dispatcher) {
   }
 }
 
-function getPinnedAgent(proxyUrl, timeoutMs = 4500) {
+function getPinnedAgent(proxyUrl) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
   if (!agentCache.has(proxyUrl)) {
     if (agentCache.size >= MAX_CACHED_AGENTS) {
       const oldestKey = agentCache.keys().next().value;
       dropProxyAgent(oldestKey);
     }
-    agentCache.set(proxyUrl, createDispatcher(proxyUrl, timeoutMs));
+    agentCache.set(proxyUrl, createDispatcher(proxyUrl));
   }
   return agentCache.get(proxyUrl);
 }
@@ -317,12 +273,8 @@ function formatErrorReason(err) {
 
 async function sendSingleGet(proxyUrl, useCachedAgent = false) {
   runner.totalReq += 1;
-  const tempDispatcher = useCachedAgent
-    ? undefined
-    : createDispatcher(proxyUrl, runner.timeoutMs);
-  const dispatcher = useCachedAgent
-    ? getPinnedAgent(proxyUrl, runner.timeoutMs)
-    : tempDispatcher;
+  const tempDispatcher = useCachedAgent ? undefined : createDispatcher(proxyUrl);
+  const dispatcher = useCachedAgent ? getPinnedAgent(proxyUrl) : tempDispatcher;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), runner.timeoutMs);
 
@@ -436,7 +388,7 @@ async function runScannerTask() {
 
     if (result.ok) {
       runner.workingList.set(finalProxy, Date.now() + KEEP_ALIVE_MS);
-      getPinnedAgent(finalProxy, runner.timeoutMs);
+      getPinnedAgent(finalProxy);
       addLog(
         `${result.status} OK [${finalMode}] // ${cleanFinal} -> ADDED TO ACTIVE`,
         false
