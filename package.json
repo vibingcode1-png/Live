@@ -1,13 +1,14 @@
 {
   "name": "live",
   "version": "1.0.0",
-  "description": "Background proxy GET request runner with keep-alive and fallback list",
+  "description": "Background proxy GET request runner supporting HTTP and SOCKS5 proxies",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
     "express": "^4.21.0",
+    "fetch-socks": "^2.2.0",
     "undici": "^6.21.0"
   }
 }
