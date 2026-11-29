@@ -11,7 +11,9 @@ const KEEP_ALIVE_MS = 35_000;
 const SELF_PING_MS = 8 * 60 * 1000;
 const MAX_RETRIES_ON_LOST = 2;
 const RETRY_GAP_MS = 200;
-const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT || 10);
+const ACTIVE_CONCURRENT = Number(process.env.ACTIVE_CONCURRENT || 4);
+const SCAN_CONCURRENT = Number(process.env.SCAN_CONCURRENT || 8);
+const SCAN_INTERVAL_MS = Number(process.env.SCAN_INTERVAL_MS || 250);
 const MAX_CACHED_AGENTS = 100;
 
 app.use(express.json());
@@ -172,13 +174,15 @@ function normalizeUrl(input) {
 let runner = {
   running: false,
   activeWorkers: 0,
+  scanWorkers: 0,
   targetUrl: process.env.TARGET_URL || '',
   publicUrl: process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '',
   intervalMs: Number(process.env.INTERVAL_MS || 450),
-  timeoutMs: Number(process.env.TIMEOUT_MS || 5500),
+  timeoutMs: Number(process.env.TIMEOUT_MS || 4500),
   fallbackIndex: 0,
   workingIndex: 0,
-  timerId: null,
+  activeTimerId: null,
+  scanTimerId: null,
   keepAliveId: null,
   totalReq: 0,
   keepAlivePings: 0,
@@ -305,62 +309,64 @@ async function sendSingleGet(proxyUrl, useCachedAgent = false) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function runWorkerTask() {
+async function runActiveKeepAliveTask() {
   if (!runner.running || !runner.targetUrl) return;
-  if (runner.activeWorkers >= MAX_CONCURRENT) return;
+  if (runner.activeWorkers >= ACTIVE_CONCURRENT) return;
+
+  const activeProxy = pickNextWorkingProxy();
+  if (!activeProxy) return;
 
   runner.activeWorkers += 1;
-  let lockedProxy = null;
+  inFlightProxies.add(activeProxy);
+
+  const mode = getProxyModeLabel(activeProxy);
+  const cleanActive = activeProxy.replace(/^(https?|socks[45]):\/\//i, '');
 
   try {
-    const activeProxy = pickNextWorkingProxy();
-    if (activeProxy) {
-      lockedProxy = activeProxy;
-      inFlightProxies.add(activeProxy);
+    const initial = await sendSingleGet(activeProxy, true);
 
-      const mode = getProxyModeLabel(activeProxy);
-      const cleanActive = activeProxy.replace(/^(https?|socks[45]):\/\//i, '');
-      const initial = await sendSingleGet(activeProxy, true);
-
-      if (initial.ok) {
-        runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> Success`, false);
-        return;
-      }
-
-      let recovered = false;
-      for (let attempt = 1; attempt <= MAX_RETRIES_ON_LOST; attempt += 1) {
-        if (!runner.running) return;
-        addLog(
-          `LOST [${mode}] // ${cleanActive} (${initial.reason}) -> RETRY ${attempt}/${MAX_RETRIES_ON_LOST}`,
-          true
-        );
-        await sleep(RETRY_GAP_MS);
-        const retryRes = await sendSingleGet(activeProxy, true);
-        if (retryRes.ok) {
-          runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-          addLog(
-            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> Success`,
-            false
-          );
-          recovered = true;
-          break;
-        }
-      }
-
-      if (recovered) return;
-
-      runner.workingList.delete(activeProxy);
-      dropProxyAgent(activeProxy);
-      inFlightProxies.delete(activeProxy);
-      lockedProxy = null;
-      addLog(`DROP [${mode}] // ${cleanActive} -> KUHA SA LIST.TXT`, true);
+    if (initial.ok) {
+      runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
+      addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> Success`, false);
+      return;
     }
 
-    const nextProxy = pickNextFallbackProxy();
-    lockedProxy = nextProxy;
-    inFlightProxies.add(nextProxy);
+    for (let attempt = 1; attempt <= MAX_RETRIES_ON_LOST; attempt += 1) {
+      if (!runner.running) return;
+      addLog(
+        `LOST [${mode}] // ${cleanActive} (${initial.reason}) -> RETRY ${attempt}/${MAX_RETRIES_ON_LOST}`,
+        true
+      );
+      await sleep(RETRY_GAP_MS);
+      const retryRes = await sendSingleGet(activeProxy, true);
+      if (retryRes.ok) {
+        runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
+        addLog(
+          `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> Success`,
+          false
+        );
+        return;
+      }
+    }
 
+    runner.workingList.delete(activeProxy);
+    dropProxyAgent(activeProxy);
+    addLog(`DROP [${mode}] // ${cleanActive} -> KUHA SA LIST.TXT`, true);
+  } finally {
+    inFlightProxies.delete(activeProxy);
+    runner.activeWorkers = Math.max(0, runner.activeWorkers - 1);
+  }
+}
+
+async function runScannerTask() {
+  if (!runner.running || !runner.targetUrl) return;
+  if (runner.scanWorkers >= SCAN_CONCURRENT) return;
+
+  runner.scanWorkers += 1;
+  const nextProxy = pickNextFallbackProxy();
+  inFlightProxies.add(nextProxy);
+
+  try {
     let result = await sendSingleGet(nextProxy, false);
     let finalProxy = nextProxy;
 
@@ -391,10 +397,8 @@ async function runWorkerTask() {
       addLog(`ERR [${finalMode}] // ${cleanFinal} -> ${result.reason}`, true);
     }
   } finally {
-    if (lockedProxy) {
-      inFlightProxies.delete(lockedProxy);
-    }
-    runner.activeWorkers = Math.max(0, runner.activeWorkers - 1);
+    inFlightProxies.delete(nextProxy);
+    runner.scanWorkers = Math.max(0, runner.scanWorkers - 1);
   }
 }
 
@@ -427,15 +431,21 @@ function stopKeepAlive() {
 function startLoop() {
   stopLoop();
   runner.running = true;
-  runWorkerTask();
-  runner.timerId = setInterval(runWorkerTask, runner.intervalMs);
+  runActiveKeepAliveTask();
+  runScannerTask();
+  runner.activeTimerId = setInterval(runActiveKeepAliveTask, runner.intervalMs);
+  runner.scanTimerId = setInterval(runScannerTask, SCAN_INTERVAL_MS);
   startKeepAlive();
 }
 
 function stopLoop() {
-  if (runner.timerId) {
-    clearInterval(runner.timerId);
-    runner.timerId = null;
+  if (runner.activeTimerId) {
+    clearInterval(runner.activeTimerId);
+    runner.activeTimerId = null;
+  }
+  if (runner.scanTimerId) {
+    clearInterval(runner.scanTimerId);
+    runner.scanTimerId = null;
   }
   stopKeepAlive();
   runner.running = false;
