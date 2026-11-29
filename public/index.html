@@ -177,6 +177,12 @@
       flex-shrink: 0;
     }
 
+    .pinned-proxy {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .pinned-badge {
       font-size: 0.68rem;
       font-weight: 800;
@@ -263,7 +269,7 @@
 
     <div class="active-card">
       <div class="active-top">
-        <span class="active-title">ACTIVE</span>
+        <span class="active-title">ACTIVE (PERSISTENT)</span>
         <span class="active-num" id="activeCount">0</span>
       </div>
       <div class="pinned-list" id="pinnedList"></div>
@@ -299,6 +305,14 @@
 
     let urlSynced = false;
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
     function render(data) {
       if (!urlSynced && data.targetUrl) {
         urlInput.value = data.targetUrl;
@@ -318,18 +332,23 @@
         .map((item) => {
           const clean = String(item.proxy || '').replace(/^(https?|socks[45]):\/\//i, '');
           const mode = item.mode ? `[${item.mode}] ` : '';
-          return `<div class="pinned-item"><span>${mode}${clean}</span><span class="pinned-badge">Success (${item.secLeft}s)</span></div>`;
+          const hits = item.hits ?? 0;
+          const ago = item.secSinceRefresh ?? 0;
+          const badge = item.persistent
+            ? `PERSISTENT • ${hits}H • ${ago}s`
+            : `Success (${item.secLeft ?? 0}s)`;
+          return `<div class="pinned-item"><span class="pinned-proxy">${escapeHtml(mode + clean)}</span><span class="pinned-badge">${escapeHtml(badge)}</span></div>`;
         })
         .join('');
 
       const logs = Array.isArray(data.logs) ? data.logs.slice(0, 5) : [];
       logsListEl.innerHTML = logs
-        .map((entry) => `<div class="log-line">${entry.line}</div>`)
+        .map((entry) => `<div class="log-line">${escapeHtml(entry.line)}</div>`)
         .join('');
 
       const errLogs = Array.isArray(data.errorLogs) ? data.errorLogs.slice(0, 5) : [];
       errorLogsListEl.innerHTML = errLogs
-        .map((entry) => `<div class="log-line log-err">${entry.line}</div>`)
+        .map((entry) => `<div class="log-line log-err">${escapeHtml(entry.line)}</div>`)
         .join('');
     }
 
