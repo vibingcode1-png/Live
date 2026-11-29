@@ -1,7 +1,7 @@
 {
-  "name": "proxy",
+  "name": "proxy-get-runner",
   "version": "1.0.0",
-  "description": "Background proxy GET request runner supporting HTTP and SOCKS5 proxies",
+  "description": "Background proxy GET request runner supporting HTTP, HTTPS, SOCKS4, and SOCKS5 proxies",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
