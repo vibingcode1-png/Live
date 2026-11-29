@@ -75,17 +75,25 @@ function parseSocksUrl(proxyUrl) {
 function createDispatcher(proxyUrl) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
   const isSocks = /^socks[45]:\/\//i.test(proxyUrl);
-  return isSocks
-    ? socksDispatcher(parseSocksUrl(proxyUrl), {
-        keepAliveTimeout: 45_000,
-        keepAliveMaxTimeout: 90_000,
-      })
-    : new ProxyAgent({
-        uri: proxyUrl,
-        keepAliveTimeout: 45_000,
-        keepAliveMaxTimeout: 90_000,
-        pipelining: 1,
-      });
+  if (isSocks) {
+    return socksDispatcher(parseSocksUrl(proxyUrl), {
+      keepAliveTimeout: 45_000,
+      keepAliveMaxTimeout: 90_000,
+    });
+  }
+  const isHttpsProxy = /^https:\/\//i.test(proxyUrl);
+  return new ProxyAgent({
+    uri: proxyUrl,
+    keepAliveTimeout: 45_000,
+    keepAliveMaxTimeout: 90_000,
+    pipelining: 1,
+    ...(isHttpsProxy
+      ? {
+          requestTls: { rejectUnauthorized: false },
+          proxyTls: { rejectUnauthorized: false },
+        }
+      : {}),
+  });
 }
 
 function closeDispatcher(dispatcher) {
@@ -114,18 +122,38 @@ function dropProxyAgent(proxyUrl) {
   }
 }
 
-function toSocks5Candidate(proxyUrl) {
-  if (!/^http:\/\//i.test(proxyUrl)) return null;
+function withProtocol(proxyUrl, proto) {
   try {
     const u = new URL(proxyUrl);
-    if (['4145', '1080', '1081'].includes(u.port)) {
-      u.protocol = 'socks5:';
-      return u.toString();
-    }
+    u.protocol = `${proto}:`;
+    return u.toString();
   } catch {
-    // ignore invalid URL
+    return null;
   }
-  return null;
+}
+
+function buildFallbackCandidates(proxyUrl) {
+  const match = String(proxyUrl || '').match(/^(https?|socks[45]):\/\//i);
+  if (!match) return [];
+  const current = match[1].toLowerCase();
+  const order =
+    current === 'https'
+      ? ['http', 'socks5', 'socks4']
+      : current === 'http'
+        ? ['socks5', 'socks4']
+        : current === 'socks5'
+          ? ['socks4', 'http']
+          : ['socks5', 'http'];
+
+  const list = [];
+  for (const proto of order) {
+    const alt = withProtocol(proxyUrl, proto);
+    if (alt && alt !== proxyUrl && !list.includes(alt)) {
+      list.push(alt);
+    }
+    if (list.length >= 2) break;
+  }
+  return list;
 }
 
 function normalizeUrl(input) {
@@ -296,7 +324,7 @@ async function runWorkerTask() {
 
       if (initial.ok) {
         runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> SUCCESS`, false);
+        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> Success`, false);
         return;
       }
 
@@ -312,7 +340,7 @@ async function runWorkerTask() {
         if (retryRes.ok) {
           runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
           addLog(
-            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> SUCCESS`,
+            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> Success`,
             false
           );
           recovered = true;
@@ -337,12 +365,14 @@ async function runWorkerTask() {
     let finalProxy = nextProxy;
 
     if (!result.ok) {
-      const socksAlt = toSocks5Candidate(nextProxy);
-      if (socksAlt) {
-        const socksTry = await sendSingleGet(socksAlt, false);
-        if (socksTry.ok) {
-          result = socksTry;
-          finalProxy = socksAlt;
+      const candidates = buildFallbackCandidates(nextProxy);
+      for (const altProxy of candidates) {
+        if (!runner.running) return;
+        const altTry = await sendSingleGet(altProxy, false);
+        if (altTry.ok) {
+          result = altTry;
+          finalProxy = altProxy;
+          break;
         }
       }
     }
