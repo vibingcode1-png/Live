@@ -1,0 +1,13 @@
+{
+  "name": "live",
+  "version": "1.0.0",
+  "description": "Background proxy GET request runner with keep-alive and fallback list",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "undici": "^6.21.0"
+  }
+}
