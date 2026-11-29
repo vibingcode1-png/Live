@@ -318,7 +318,7 @@
         .map((item) => {
           const clean = String(item.proxy || '').replace(/^(https?|socks[45]):\/\//i, '');
           const mode = item.mode ? `[${item.mode}] ` : '';
-          return `<div class="pinned-item"><span>${mode}${clean}</span><span class="pinned-badge">SUCCESS (${item.secLeft}s)</span></div>`;
+          return `<div class="pinned-item"><span>${mode}${clean}</span><span class="pinned-badge">Success (${item.secLeft}s)</span></div>`;
         })
         .join('');
 
