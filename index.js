@@ -17,16 +17,27 @@ const MAX_CACHED_AGENTS = 100;
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+function normalizeProxyEntry(rawLine) {
+  const trimmed = String(rawLine || '').trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+
+  if (/^[a-z0-9+.-]+:\/\//i.test(trimmed)) {
+    if (/^(https?|socks[45]):\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+    return null;
+  }
+
+  return `http://${trimmed}`;
+}
+
 function loadProxies(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const rawLines = fs
     .readFileSync(filePath, 'utf8')
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
-    .map((raw) =>
-      /^(https?|socks[45]):\/\//i.test(raw) ? raw : `http://${raw}`
-    );
+    .map(normalizeProxyEntry)
+    .filter(Boolean);
 
   const unique = Array.from(new Set(rawLines));
 
@@ -145,6 +156,7 @@ let runner = {
   keepAlivePings: 0,
   workingList: new Map(),
   logs: [],
+  errorLogs: [],
 };
 
 function addLog(text, isErr = false) {
@@ -153,10 +165,20 @@ function addLog(text, isErr = false) {
     minute: '2-digit',
     second: '2-digit',
   });
-  runner.logs.unshift({ line: `[${time}] ${text}`, isErr });
-  if (runner.logs.length > 5) {
-    runner.logs.length = 5;
+  const entry = { line: `[${time}] ${text}`, isErr };
+
+  if (isErr) {
+    runner.errorLogs.unshift(entry);
+    if (runner.errorLogs.length > 5) {
+      runner.errorLogs.length = 5;
+    }
+  } else {
+    runner.logs.unshift(entry);
+    if (runner.logs.length > 5) {
+      runner.logs.length = 5;
+    }
   }
+
   console.log(`[${time}] ${text}`);
 }
 
@@ -404,6 +426,7 @@ app.get('/api/status', (req, res) => {
     keepAlivePings: runner.keepAlivePings,
     pinned,
     logs: runner.logs,
+    errorLogs: runner.errorLogs,
   });
 });
 
@@ -432,11 +455,12 @@ app.post('/api/reset', (req, res) => {
   }
   agentCache.clear();
   runner.logs = [];
+  runner.errorLogs = [];
   res.json({ ok: true });
 });
 
 app.listen(PORT, () => {
   console.log(
-    `Server listening on port ${PORT} (${fallbackList.length} unique proxies loaded from list.txt).`
+    `Server listening on port ${PORT} (${fallbackList.length} proxies loaded from list.txt).`
   );
 });
