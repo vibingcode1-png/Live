@@ -1,8 +1,17 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const tls = require('tls');
 const { fetch, ProxyAgent, Agent } = require('undici');
 const { SocksClient } = require('socks');
+
+process.on('uncaughtException', (err) => {
+  console.error('UNCAUGHT EXCEPTION:', err);
+});
+
+process.on('unhandledRejection', (err) => {
+  console.error('UNHANDLED REJECTION:', err);
+});
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -79,22 +88,36 @@ function createSocksUndiciAgent(proxyUrl, timeoutMs) {
     keepAliveTimeout: 45_000,
     keepAliveMaxTimeout: 90_000,
     pipelining: 1,
-    connect: async ({ hostname, port, protocol }, callback) => {
+    connect({ hostname, port, protocol }, callback) {
       const destPort = Number(port || (protocol === 'https:' ? 443 : 80));
-      try {
-        const info = await SocksClient.createConnection({
-          proxy,
-          command: 'connect',
-          destination: {
-            host: hostname,
-            port: destPort,
-          },
-          timeout: Math.max(1500, timeoutMs),
+      SocksClient.createConnection({
+        proxy,
+        command: 'connect',
+        destination: {
+          host: hostname,
+          port: destPort,
+        },
+        timeout: Math.max(1500, timeoutMs),
+      })
+        .then((info) => {
+          if (protocol === 'https:') {
+            const tlsSocket = tls.connect({
+              socket: info.socket,
+              servername: hostname,
+              rejectUnauthorized: false,
+            });
+            tlsSocket.once('secureConnect', () => callback(null, tlsSocket));
+            tlsSocket.once('error', (err) => {
+              info.socket.destroy();
+              callback(err);
+            });
+            return;
+          }
+          callback(null, info.socket);
+        })
+        .catch((err) => {
+          callback(err || new Error('SOCKS_CONNECT_FAILED'));
         });
-        callback(null, info.socket);
-      } catch (err) {
-        callback(err);
-      }
     },
   });
 }
