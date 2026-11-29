@@ -41,7 +41,7 @@
       box-shadow: 0 0 28px rgba(0, 255, 136, 0.12), inset 0 0 18px rgba(0, 255, 136, 0.04);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       overflow: hidden;
     }
 
@@ -57,7 +57,7 @@
 
     input {
       width: 100%;
-      padding: 10px 12px;
+      padding: 9px 12px;
       border-radius: 6px;
       border: 1px solid rgba(0, 255, 136, 0.28);
       background: #030605;
@@ -85,7 +85,7 @@
 
     button {
       flex: 1;
-      padding: 9px 8px;
+      padding: 8px 8px;
       border-radius: 6px;
       font-family: inherit;
       font-weight: 800;
@@ -122,9 +122,9 @@
       background: #030605;
       border: 1px solid rgba(0, 255, 136, 0.25);
       border-radius: 8px;
-      padding: 10px 12px;
+      padding: 9px 12px;
       flex: 1 1 auto;
-      min-height: 120px;
+      min-height: 96px;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -134,21 +134,21 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 8px;
-      padding-bottom: 6px;
+      margin-bottom: 6px;
+      padding-bottom: 5px;
       border-bottom: 1px dashed rgba(0, 255, 136, 0.2);
       flex-shrink: 0;
     }
 
     .active-title {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       font-weight: 800;
       letter-spacing: 0.12em;
       color: #00ff88;
     }
 
     .active-num {
-      font-size: 1.35rem;
+      font-size: 1.25rem;
       font-weight: 900;
       color: #00ff88;
       line-height: 1;
@@ -158,7 +158,7 @@
     .pinned-list {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
       flex: 1;
       overflow-y: auto;
       padding-right: 2px;
@@ -167,9 +167,9 @@
     .pinned-item {
       background: rgba(0, 255, 136, 0.05);
       border: 1px solid rgba(0, 255, 136, 0.22);
-      padding: 7px 10px;
+      padding: 6px 9px;
       border-radius: 5px;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -198,21 +198,29 @@
       background: #030605;
       border: 1px solid rgba(0, 255, 136, 0.25);
       border-radius: 8px;
-      padding: 10px 12px;
-      height: 168px;
+      padding: 8px 10px;
+      height: 126px;
       flex-shrink: 0;
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
 
+    .logs-box.err-box {
+      border-color: rgba(255, 77, 109, 0.35);
+    }
+
     .logs-title {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       font-weight: 800;
       letter-spacing: 0.1em;
       color: #38bdf8;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
       flex-shrink: 0;
+    }
+
+    .logs-box.err-box .logs-title {
+      color: #ff4d6d;
     }
 
     .logs-scroll {
@@ -221,14 +229,14 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       color: #a7f3d0;
       padding-right: 2px;
     }
 
     .log-line {
       background: rgba(15, 23, 42, 0.75);
-      padding: 5px 8px;
+      padding: 4px 7px;
       border-radius: 4px;
       border-left: 2px solid #00ff88;
       word-break: break-word;
@@ -270,6 +278,11 @@
       <div class="logs-title">LOGS (MAX 5)</div>
       <div class="logs-scroll" id="logsList"></div>
     </div>
+
+    <div class="logs-box err-box">
+      <div class="logs-title">ERROR LOGS (MAX 5)</div>
+      <div class="logs-scroll" id="errorLogsList"></div>
+    </div>
   </div>
 
   <script>
@@ -282,6 +295,7 @@
     const runStateEl = document.getElementById('runState');
     const reqCountEl = document.getElementById('reqCount');
     const logsListEl = document.getElementById('logsList');
+    const errorLogsListEl = document.getElementById('errorLogsList');
 
     let urlSynced = false;
 
@@ -302,14 +316,20 @@
 
       pinnedListEl.innerHTML = pinned
         .map((item) => {
-          const clean = String(item.proxy || '').replace(/^https?:\/\//i, '');
-          return `<div class="pinned-item"><span>${clean}</span><span class="pinned-badge">NAKAKAPIT (${item.secLeft}s)</span></div>`;
+          const clean = String(item.proxy || '').replace(/^(https?|socks[45]):\/\//i, '');
+          const mode = item.mode ? `[${item.mode}] ` : '';
+          return `<div class="pinned-item"><span>${mode}${clean}</span><span class="pinned-badge">NAKAKAPIT (${item.secLeft}s)</span></div>`;
         })
         .join('');
 
       const logs = Array.isArray(data.logs) ? data.logs.slice(0, 5) : [];
       logsListEl.innerHTML = logs
-        .map((entry) => `<div class="log-line ${entry.isErr ? 'log-err' : ''}">${entry.line}</div>`)
+        .map((entry) => `<div class="log-line">${entry.line}</div>`)
+        .join('');
+
+      const errLogs = Array.isArray(data.errorLogs) ? data.errorLogs.slice(0, 5) : [];
+      errorLogsListEl.innerHTML = errLogs
+        .map((entry) => `<div class="log-line log-err">${entry.line}</div>`)
         .join('');
     }
 
@@ -354,7 +374,6 @@
       pollStatus();
     });
 
-    // Instant sync pagbalik mo sa browser/tab
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         pollStatus();
