@@ -1,8 +1,17 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { fetch, ProxyAgent } = require('undici');
-const { socksDispatcher } = require('fetch-socks');
+const tls = require('tls');
+const { fetch, ProxyAgent, Agent } = require('undici');
+const { SocksClient } = require('socks');
+
+process.on('uncaughtException', (err) => {
+  console.error('UNCAUGHT EXCEPTION:', err);
+});
+
+process.on('unhandledRejection', (err) => {
+  console.error('UNHANDLED REJECTION:', err);
+});
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -15,6 +24,76 @@ const ACTIVE_CONCURRENT = Number(process.env.ACTIVE_CONCURRENT || 4);
 const SCAN_CONCURRENT = Number(process.env.SCAN_CONCURRENT || 8);
 const SCAN_INTERVAL_MS = Number(process.env.SCAN_INTERVAL_MS || 250);
 const MAX_CACHED_AGENTS = 100;
+
+const UA_FAMILIES = [
+  (v) =>
+    `Mozilla/5.0 (Linux; Android ${v.android}; ${v.device}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Mobile Safari/537.36`,
+  (v) =>
+    `Mozilla/5.0 (Linux; Android ${v.android}; ${v.device}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Safari/537.36`,
+  (v) =>
+    `Mozilla/5.0 (iPhone; CPU iPhone OS ${v.ios} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${v.safari}.0 Mobile/15E148 Safari/604.1`,
+  (v) =>
+    `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Safari/537.36`,
+  (v) =>
+    `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${v.ff}.0) Gecko/20100101 Firefox/${v.ff}.0`,
+  (v) =>
+    `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Safari/537.36 Edg/${v.chrome}.0.${v.build}.${v.patch}`,
+  (v) =>
+    `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Safari/537.36`,
+  (v) =>
+    `Mozilla/5.0 (Macintosh; Intel Mac OS X 14_${v.macMinor}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${v.safari}.0 Safari/605.1.15`,
+  (v) =>
+    `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v.chrome}.0.${v.build}.${v.patch} Safari/537.36`,
+  (v) =>
+    `Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:${v.ff}.0) Gecko/20100101 Firefox/${v.ff}.0`,
+];
+
+const ANDROID_VERSIONS = ['11', '12', '13', '14', '15'];
+const ANDROID_DEVICES = [
+  'SM-S928B',
+  'SM-S918B',
+  'SM-A546E',
+  'SM-A556B',
+  'Pixel 8 Pro',
+  'Pixel 8',
+  'Pixel 7a',
+  '23127PN0CG',
+  'M2101K6G',
+  'CPH2581',
+];
+const IOS_VERSIONS = ['16_6', '17_2', '17_4', '17_5', '18_0', '18_1'];
+const SAFARI_VERSIONS = ['16', '17', '18'];
+const CHROME_VERSIONS = [122, 123, 124, 125, 126, 127, 128];
+const FIREFOX_VERSIONS = [125, 126, 127, 128, 129];
+const MAC_MINORS = ['2', '3', '4', '5'];
+const ACCEPT_LANGUAGES = [
+  'en-US,en;q=0.9',
+  'en-GB,en;q=0.8',
+  'fil-PH,fil;q=0.9,en;q=0.8',
+];
+
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function randItem(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function pickUserAgent() {
+  const family = randItem(UA_FAMILIES);
+  return family({
+    android: randItem(ANDROID_VERSIONS),
+    device: randItem(ANDROID_DEVICES),
+    ios: randItem(IOS_VERSIONS),
+    safari: randItem(SAFARI_VERSIONS),
+    chrome: randItem(CHROME_VERSIONS),
+    ff: randItem(FIREFOX_VERSIONS),
+    macMinor: randItem(MAC_MINORS),
+    build: randInt(5800, 6650),
+    patch: randInt(20, 190),
+  });
+}
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -60,28 +139,63 @@ function getProxyModeLabel(proxyUrl) {
   return match ? match[1].toUpperCase() : 'HTTP';
 }
 
-function parseSocksUrl(proxyUrl) {
+function parseSocksProxy(proxyUrl) {
   const parsed = new URL(proxyUrl);
   const type = parsed.protocol.startsWith('socks4') ? 4 : 5;
-  const port = Number(parsed.port || 1080);
-  const payload = {
+  const proxy = {
+    ipaddress: parsed.hostname,
+    port: Number(parsed.port || 1080),
     type,
-    host: parsed.hostname,
-    port,
   };
-  if (parsed.username) payload.userId = decodeURIComponent(parsed.username);
-  if (parsed.password) payload.password = decodeURIComponent(parsed.password);
-  return payload;
+  if (parsed.username) proxy.userId = decodeURIComponent(parsed.username);
+  if (parsed.password) proxy.password = decodeURIComponent(parsed.password);
+  return proxy;
 }
 
-function createDispatcher(proxyUrl) {
+function createSocksUndiciAgent(proxyUrl, timeoutMs) {
+  const proxy = parseSocksProxy(proxyUrl);
+  return new Agent({
+    keepAliveTimeout: 45_000,
+    keepAliveMaxTimeout: 90_000,
+    pipelining: 1,
+    connect({ hostname, port, protocol }, callback) {
+      const destPort = Number(port || (protocol === 'https:' ? 443 : 80));
+      SocksClient.createConnection({
+        proxy,
+        command: 'connect',
+        destination: {
+          host: hostname,
+          port: destPort,
+        },
+        timeout: Math.max(1500, timeoutMs),
+      })
+        .then((info) => {
+          if (protocol === 'https:') {
+            const tlsSocket = tls.connect({
+              socket: info.socket,
+              servername: hostname,
+              rejectUnauthorized: false,
+            });
+            tlsSocket.once('secureConnect', () => callback(null, tlsSocket));
+            tlsSocket.once('error', (err) => {
+              info.socket.destroy();
+              callback(err);
+            });
+            return;
+          }
+          callback(null, info.socket);
+        })
+        .catch((err) => {
+          callback(err || new Error('SOCKS_CONNECT_FAILED'));
+        });
+    },
+  });
+}
+
+function createDispatcher(proxyUrl, timeoutMs = 4500) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
-  const isSocks = /^socks[45]:\/\//i.test(proxyUrl);
-  if (isSocks) {
-    return socksDispatcher(parseSocksUrl(proxyUrl), {
-      keepAliveTimeout: 45_000,
-      keepAliveMaxTimeout: 90_000,
-    });
+  if (/^socks[45]:\/\//i.test(proxyUrl)) {
+    return createSocksUndiciAgent(proxyUrl, timeoutMs);
   }
   const isHttpsProxy = /^https:\/\//i.test(proxyUrl);
   return new ProxyAgent({
@@ -104,14 +218,14 @@ function closeDispatcher(dispatcher) {
   }
 }
 
-function getPinnedAgent(proxyUrl) {
+function getPinnedAgent(proxyUrl, timeoutMs = 4500) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
   if (!agentCache.has(proxyUrl)) {
     if (agentCache.size >= MAX_CACHED_AGENTS) {
       const oldestKey = agentCache.keys().next().value;
       dropProxyAgent(oldestKey);
     }
-    agentCache.set(proxyUrl, createDispatcher(proxyUrl));
+    agentCache.set(proxyUrl, createDispatcher(proxyUrl, timeoutMs));
   }
   return agentCache.get(proxyUrl);
 }
@@ -273,8 +387,12 @@ function formatErrorReason(err) {
 
 async function sendSingleGet(proxyUrl, useCachedAgent = false) {
   runner.totalReq += 1;
-  const tempDispatcher = useCachedAgent ? undefined : createDispatcher(proxyUrl);
-  const dispatcher = useCachedAgent ? getPinnedAgent(proxyUrl) : tempDispatcher;
+  const tempDispatcher = useCachedAgent
+    ? undefined
+    : createDispatcher(proxyUrl, runner.timeoutMs);
+  const dispatcher = useCachedAgent
+    ? getPinnedAgent(proxyUrl, runner.timeoutMs)
+    : tempDispatcher;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), runner.timeoutMs);
 
@@ -284,9 +402,9 @@ async function sendSingleGet(proxyUrl, useCachedAgent = false) {
       dispatcher,
       signal: controller.signal,
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+        'User-Agent': pickUserAgent(),
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': randItem(ACCEPT_LANGUAGES),
         Connection: 'keep-alive',
       },
     });
@@ -388,7 +506,7 @@ async function runScannerTask() {
 
     if (result.ok) {
       runner.workingList.set(finalProxy, Date.now() + KEEP_ALIVE_MS);
-      getPinnedAgent(finalProxy);
+      getPinnedAgent(finalProxy, runner.timeoutMs);
       addLog(
         `${result.status} OK [${finalMode}] // ${cleanFinal} -> ADDED TO ACTIVE`,
         false
