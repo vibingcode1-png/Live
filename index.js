@@ -2,47 +2,95 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const { fetch, ProxyAgent } = require('undici');
+const { socksDispatcher } = require('fetch-socks');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const KEEP_ALIVE_MS = 35_000; // Tagal ng kapit ng gumaganang proxy
-const SELF_PING_MS = 8 * 60 * 1000; // Para gising ang instance habang tumatakbo
-const MAX_RETRIES_ON_LOST = 2; // Ilang beses agad ire-retry bago bumitaw
-const RETRY_GAP_MS = 200; // Maikling pagitan bago mag-retry para smooth
-const MAX_CONCURRENT = 3; // Sabay-sabay na workers para hindi mabitin ang flow
+const KEEP_ALIVE_MS = 35_000;
+const SELF_PING_MS = 8 * 60 * 1000;
+const MAX_RETRIES_ON_LOST = 2;
+const RETRY_GAP_MS = 200;
+const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT || 10);
+const MAX_CACHED_AGENTS = 100;
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 function loadProxies(filePath) {
   if (!fs.existsSync(filePath)) return [];
-  return fs
+  const rawLines = fs
     .readFileSync(filePath, 'utf8')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'))
     .map((raw) =>
-      raw.startsWith('http://') || raw.startsWith('https://') ? raw : `http://${raw}`
+      /^(https?|socks[45]):\/\//i.test(raw) ? raw : `http://${raw}`
     );
+
+  const unique = Array.from(new Set(rawLines));
+
+  for (let i = unique.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [unique[i], unique[j]] = [unique[j], unique[i]];
+  }
+  return unique;
 }
 
 const fallbackList = loadProxies(path.join(__dirname, 'list.txt'));
 const agentCache = new Map();
 const inFlightProxies = new Set();
 
-function getAgentForProxy(proxyUrl) {
+function getProxyModeLabel(proxyUrl) {
+  if (!proxyUrl || proxyUrl === 'DIRECT') return 'DIRECT';
+  const match = String(proxyUrl).match(/^(https?|socks[45]):\/\//i);
+  return match ? match[1].toUpperCase() : 'HTTP';
+}
+
+function parseSocksUrl(proxyUrl) {
+  const parsed = new URL(proxyUrl);
+  const type = parsed.protocol.startsWith('socks4') ? 4 : 5;
+  const port = Number(parsed.port || 1080);
+  const payload = {
+    type,
+    host: parsed.hostname,
+    port,
+  };
+  if (parsed.username) payload.userId = decodeURIComponent(parsed.username);
+  if (parsed.password) payload.password = decodeURIComponent(parsed.password);
+  return payload;
+}
+
+function createDispatcher(proxyUrl) {
   if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
-  if (!agentCache.has(proxyUrl)) {
-    agentCache.set(
-      proxyUrl,
-      new ProxyAgent({
+  const isSocks = /^socks[45]:\/\//i.test(proxyUrl);
+  return isSocks
+    ? socksDispatcher(parseSocksUrl(proxyUrl), {
+        keepAliveTimeout: 45_000,
+        keepAliveMaxTimeout: 90_000,
+      })
+    : new ProxyAgent({
         uri: proxyUrl,
         keepAliveTimeout: 45_000,
         keepAliveMaxTimeout: 90_000,
         pipelining: 1,
-      })
-    );
+      });
+}
+
+function closeDispatcher(dispatcher) {
+  if (dispatcher && typeof dispatcher.close === 'function') {
+    dispatcher.close().catch(() => {});
+  }
+}
+
+function getPinnedAgent(proxyUrl) {
+  if (!proxyUrl || proxyUrl === 'DIRECT') return undefined;
+  if (!agentCache.has(proxyUrl)) {
+    if (agentCache.size >= MAX_CACHED_AGENTS) {
+      const oldestKey = agentCache.keys().next().value;
+      dropProxyAgent(oldestKey);
+    }
+    agentCache.set(proxyUrl, createDispatcher(proxyUrl));
   }
   return agentCache.get(proxyUrl);
 }
@@ -51,8 +99,22 @@ function dropProxyAgent(proxyUrl) {
   const existing = agentCache.get(proxyUrl);
   if (existing) {
     agentCache.delete(proxyUrl);
-    existing.close().catch(() => {});
+    closeDispatcher(existing);
   }
+}
+
+function toSocks5Candidate(proxyUrl) {
+  if (!/^http:\/\//i.test(proxyUrl)) return null;
+  try {
+    const u = new URL(proxyUrl);
+    if (['4145', '1080', '1081'].includes(u.port)) {
+      u.protocol = 'socks5:';
+      return u.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
 }
 
 function normalizeUrl(input) {
@@ -73,16 +135,16 @@ let runner = {
   activeWorkers: 0,
   targetUrl: process.env.TARGET_URL || '',
   publicUrl: process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '',
-  intervalMs: Number(process.env.INTERVAL_MS || 1200),
-  timeoutMs: Number(process.env.TIMEOUT_MS || 6500),
+  intervalMs: Number(process.env.INTERVAL_MS || 450),
+  timeoutMs: Number(process.env.TIMEOUT_MS || 5500),
   fallbackIndex: 0,
   workingIndex: 0,
   timerId: null,
   keepAliveId: null,
   totalReq: 0,
   keepAlivePings: 0,
-  workingList: new Map(), // gumanang proxy list: proxy -> expiresAt (ms)
-  logs: [], // max 5 items: { line, isErr }
+  workingList: new Map(),
+  logs: [],
 };
 
 function addLog(text, isErr = false) {
@@ -115,6 +177,7 @@ function getPinnedList() {
   for (const [proxy, exp] of runner.workingList.entries()) {
     list.push({
       proxy,
+      mode: getProxyModeLabel(proxy),
       secLeft: Math.max(1, Math.ceil((exp - now) / 1000)),
     });
   }
@@ -124,10 +187,10 @@ function getPinnedList() {
 function pickNextFallbackProxy() {
   if (fallbackList.length === 0) return 'DIRECT';
   const total = fallbackList.length;
-  for (let i = 0; i < total; i += 1) {
+  for (let i = 0; i < 20; i += 1) {
     const candidate = fallbackList[runner.fallbackIndex % total];
     runner.fallbackIndex += 1;
-    if (!inFlightProxies.has(candidate)) {
+    if (!inFlightProxies.has(candidate) && !runner.workingList.has(candidate)) {
       return candidate;
     }
   }
@@ -147,9 +210,10 @@ function pickNextWorkingProxy() {
   return proxy;
 }
 
-async function sendSingleGet(proxyUrl) {
+async function sendSingleGet(proxyUrl, useCachedAgent = false) {
   runner.totalReq += 1;
-  const dispatcher = getAgentForProxy(proxyUrl);
+  const tempDispatcher = useCachedAgent ? undefined : createDispatcher(proxyUrl);
+  const dispatcher = useCachedAgent ? getPinnedAgent(proxyUrl) : tempDispatcher;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), runner.timeoutMs);
 
@@ -180,6 +244,9 @@ async function sendSingleGet(proxyUrl) {
     return { ok: false, reason };
   } finally {
     clearTimeout(timer);
+    if (tempDispatcher) {
+      closeDispatcher(tempDispatcher);
+    }
   }
 }
 
@@ -193,34 +260,36 @@ async function runWorkerTask() {
   let lockedProxy = null;
 
   try {
-    // 1. Subukan muna ang gumanang proxy mula sa workingList
     const activeProxy = pickNextWorkingProxy();
     if (activeProxy) {
       lockedProxy = activeProxy;
       inFlightProxies.add(activeProxy);
 
-      const cleanActive = activeProxy.replace(/^https?:\/\//i, '');
-      const initial = await sendSingleGet(activeProxy);
+      const mode = getProxyModeLabel(activeProxy);
+      const cleanActive = activeProxy.replace(/^(https?|socks[45]):\/\//i, '');
+      const initial = await sendSingleGet(activeProxy, true);
 
       if (initial.ok) {
         runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-        addLog(`${initial.status} OK // ${cleanActive} -> NAKAKAPIT`, false);
+        addLog(`${initial.status} OK [${mode}] // ${cleanActive} -> NAKAKAPIT`, false);
         return;
       }
 
-      // 2. Nag-lost connection / error -> agad na i-retry nang smooth
       let recovered = false;
       for (let attempt = 1; attempt <= MAX_RETRIES_ON_LOST; attempt += 1) {
         if (!runner.running) return;
         addLog(
-          `LOST // ${cleanActive} (${initial.reason}) -> RETRY ${attempt}/${MAX_RETRIES_ON_LOST}`,
+          `LOST [${mode}] // ${cleanActive} (${initial.reason}) -> RETRY ${attempt}/${MAX_RETRIES_ON_LOST}`,
           true
         );
         await sleep(RETRY_GAP_MS);
-        const retryRes = await sendSingleGet(activeProxy);
+        const retryRes = await sendSingleGet(activeProxy, true);
         if (retryRes.ok) {
           runner.workingList.set(activeProxy, Date.now() + KEEP_ALIVE_MS);
-          addLog(`${retryRes.status} RECOVERED // ${cleanActive} -> NAKAKAPIT`, false);
+          addLog(
+            `${retryRes.status} RECOVERED [${mode}] // ${cleanActive} -> NAKAKAPIT`,
+            false
+          );
           recovered = true;
           break;
         }
@@ -228,29 +297,43 @@ async function runWorkerTask() {
 
       if (recovered) return;
 
-      // 3. Kung bigo pa rin sa retry, alisin sa workingList at palitan mula sa List.txt
       runner.workingList.delete(activeProxy);
       dropProxyAgent(activeProxy);
       inFlightProxies.delete(activeProxy);
       lockedProxy = null;
-      addLog(`DROP // ${cleanActive} -> KUHA SA LIST.TXT`, true);
+      addLog(`DROP [${mode}] // ${cleanActive} -> KUHA SA LIST.TXT`, true);
     }
 
-    // 4. Kumuha ng proxy mula sa ibang list (List.txt)
     const nextProxy = pickNextFallbackProxy();
     lockedProxy = nextProxy;
     inFlightProxies.add(nextProxy);
 
-    const cleanNext = nextProxy.replace(/^https?:\/\//i, '');
-    const result = await sendSingleGet(nextProxy);
+    let result = await sendSingleGet(nextProxy, false);
+    let finalProxy = nextProxy;
+
+    if (!result.ok) {
+      const socksAlt = toSocks5Candidate(nextProxy);
+      if (socksAlt) {
+        const socksTry = await sendSingleGet(socksAlt, false);
+        if (socksTry.ok) {
+          result = socksTry;
+          finalProxy = socksAlt;
+        }
+      }
+    }
+
+    const finalMode = getProxyModeLabel(finalProxy);
+    const cleanFinal = finalProxy.replace(/^(https?|socks[45]):\/\//i, '');
 
     if (result.ok) {
-      runner.workingList.set(nextProxy, Date.now() + KEEP_ALIVE_MS);
-      addLog(`${result.status} OK // ${cleanNext} -> ADDED TO ACTIVE`, false);
+      runner.workingList.set(finalProxy, Date.now() + KEEP_ALIVE_MS);
+      getPinnedAgent(finalProxy);
+      addLog(
+        `${result.status} OK [${finalMode}] // ${cleanFinal} -> ADDED TO ACTIVE`,
+        false
+      );
     } else {
-      runner.workingList.delete(nextProxy);
-      dropProxyAgent(nextProxy);
-      addLog(`ERR // ${cleanNext} -> ${result.reason}`, true);
+      addLog(`ERR [${finalMode}] // ${cleanFinal} -> ${result.reason}`, true);
     }
   } finally {
     if (lockedProxy) {
@@ -342,7 +425,7 @@ app.post('/api/reset', (req, res) => {
   runner.keepAlivePings = 0;
   runner.workingList.clear();
   for (const agent of agentCache.values()) {
-    agent.close().catch(() => {});
+    closeDispatcher(agent);
   }
   agentCache.clear();
   runner.logs = [];
@@ -351,6 +434,6 @@ app.post('/api/reset', (req, res) => {
 
 app.listen(PORT, () => {
   console.log(
-    `Server listening on port ${PORT} (${fallbackList.length} proxies in List.txt).`
+    `Server listening on port ${PORT} (${fallbackList.length} unique proxies loaded from list.txt).`
   );
 });
