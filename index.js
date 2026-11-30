@@ -15,7 +15,7 @@ const TARGET_URL = process.env.TARGET_URL || 'http://target.com'; // Palitan ng 
 const ATTACK_PORT = process.env.ATTACK_PORT || 80;
 const ATTACK_DURATION_SEC = process.env.ATTACK_DURATION || 60; // Default: 60 seconds
 const THREADS_COUNT = process.env.THREADS || 4; // Bilis ng attack (depende sa CPU mo)
-const PROXY_FILE = './proxies.txt'; // File ng proxies
+const PROXY_FILE = './list.txt'; // File ng proxies
 
 // --- USER AGENT GENERATOR (From your code) ---
 const UA_FAMILIES = [
